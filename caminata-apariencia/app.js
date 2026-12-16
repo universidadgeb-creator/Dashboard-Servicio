@@ -11,7 +11,9 @@
   const URL_COLABORADORES = (CFG.COLABORADORES_URL || '').trim();
   const URL_GUARDAR = (CFG.GUARDAR_URL || '').trim();
   const DEMO = !URL_GUARDAR;
-  const EMBAJADORES = window.EMBAJADORES || {};
+  // Embajadores: se leen de la pestaña "Embajadores" de la hoja 2027 (GUARDAR_URL ?accion=embajadores).
+  // embajadores.js es solo el respaldo por si esa lectura falla.
+  let EMBAJADORES = window.EMBAJADORES || {};
   const SUCURSALES = ['Naciones Unidas', 'Gourmetería', 'Valle Real', 'Center'];
   const PANTALLAS = ['cargando', 'error-carga', 'asistente', 'gracias'];
   const CLAVE_BORRADOR = 'caminata_apariencia_borrador_v1';
@@ -143,9 +145,14 @@
   async function cargar() {
     mostrar('cargando');
     try {
-      const datos = await pedir(URL_COLABORADORES);
+      const [datos, emb] = await Promise.all([
+        pedir(URL_COLABORADORES),
+        URL_GUARDAR ? pedir(URL_GUARDAR + '?accion=embajadores').catch(() => null) : null,
+      ]);
       if (!datos || !datos.ok) throw new Error((datos && datos.error) || 'Respuesta inválida del servidor.');
       base = datos;
+      const lista = emb && emb.ok && emb.embajadores;
+      if (lista && SUCURSALES.some(s => (lista[s] || []).length)) EMBAJADORES = lista;
       restaurarBorrador();
       mostrar('asistente');
       pintar(false);

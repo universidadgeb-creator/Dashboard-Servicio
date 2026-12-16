@@ -21,9 +21,16 @@
  *   Si más adelante cambias este código: Implementar › Administrar implementaciones › lápiz ›
  *   Versión: "Nueva versión" › Implementar (así la URL no cambia).
  *
+ *  EMBAJADORES
+ *   Los nombres NO están en este código: viven en la pestaña "Embajadores" de la hoja, con una
+ *   columna por sucursal (en la fila 1: Naciones Unidas · Gourmetería · Valle Real · Center, en
+ *   cualquier orden) y un nombre por renglón. Para agregar o quitar a alguien, edita esa pestaña:
+ *   el formulario la lee cada vez que se abre (no hay que cambiar código ni volver a publicar).
+ *
  *  Qué hace
  *   - POST {accion:'guardarCaminata', …}  → agrega una fila al final de "Respuestas".
  *   - GET  ?accion=leer                   → { anio, table:{cols, rows}, metasRol } para el dashboard.
+ *   - GET  ?accion=embajadores            → { embajadores: { sucursal: [nombres] } } para el formulario.
  *   - Encuentra cada columna por su encabezado (no por posición).
  *   - No duplica un envío si el teléfono reintenta (columna "ID envío web").
  *   - Si mandan la foto de reposición de uniforme, la guarda en la carpeta de Drive
@@ -35,6 +42,7 @@ const CAMINATA_WEB = {
   SPREADSHEET_ID: '14GDxTsAssyzDn1oJOZFxFLl5kiflApPXlWiaajfT3FA',
   hoja: 'Respuestas',
   HOJA_METAS: 'Plantilla y Meta',
+  HOJA_EMBAJADORES: 'Embajadores',
   CARPETA_FOTOS: 'Caminatas web · Fotos',
   ZONA_HORARIA: 'America/Mexico_City',
   COL_ORIGEN: 'Origen',
@@ -83,6 +91,11 @@ function doGet(e) {
   try {
     const accion = (e && e.parameter && e.parameter.accion) || '';
     if (accion === 'leer') return jsonWeb_(leerParaDashboard_());
+    if (accion === 'embajadores') {
+      const lista = leerEmbajadores_(SpreadsheetApp.openById(CAMINATA_WEB.SPREADSHEET_ID));
+      return jsonWeb_(lista ? { ok: true, embajadores: lista }
+                            : { ok: false, error: 'Falta la pestaña "' + CAMINATA_WEB.HOJA_EMBAJADORES + '".' });
+    }
     return jsonWeb_({ ok: true, servicio: 'Caminatas Apariencia ' + CAMINATA_WEB.ANIO });
   } catch (err) {
     return jsonWeb_({ ok: false, error: String((err && err.message) || err) });
@@ -105,6 +118,9 @@ function probarCaminataWeb() {
     salida.push('Siguiente fila libre: ' + siguienteFila_(hoja, col));
   }
   salida.push('Metas: ' + JSON.stringify(leerMetasAnio_(ss)));
+  const emb = leerEmbajadores_(ss);
+  salida.push(emb ? 'Embajadores: ' + Object.keys(emb).map(s => s + ' ' + emb[s].length).join(' · ')
+                  : 'Embajadores: falta la pestaña "' + CAMINATA_WEB.HOJA_EMBAJADORES + '".');
   console.log(salida.join('\n'));
   return salida.join('\n');
 }
@@ -411,6 +427,30 @@ function guardarFoto_(foto, r) {
   const nombre = fecha + ' · ' + r.sucursal + ' · ' + r.evaluado + '.' + ext;
   const archivo = carpeta.createFile(Utilities.newBlob(bytes, m[1], nombre));
   return 'https://drive.google.com/open?id=' + archivo.getId();
+}
+
+// ─────────────────────────────── EMBAJADORES ───────────────────────────────
+/** { "Naciones Unidas": [nombres…], … } desde la pestaña "Embajadores"; null si no existe. */
+function leerEmbajadores_(ss) {
+  const h = buscarHoja_(ss, CAMINATA_WEB.HOJA_EMBAJADORES);
+  if (!h || h.getLastRow() < 1 || h.getLastColumn() < 1) return null;
+  const datos = h.getRange(1, 1, h.getLastRow(), h.getLastColumn()).getDisplayValues();
+  const res = {};
+  CAMINATA_WEB.SUCURSALES.forEach(s => { res[s] = []; });
+  datos[0].forEach((enc, c) => {
+    const s = CAMINATA_WEB.SUCURSALES.find(x => claveWeb_(x) === claveWeb_(enc));
+    if (!s) return;
+    const vistos = {};
+    res[s].forEach(n => { vistos[claveWeb_(n)] = true; });
+    for (let f = 1; f < datos.length; f++) {
+      const n = String(datos[f][c] || '').replace(/\s+/g, ' ').trim();
+      if (!n || vistos[claveWeb_(n)]) continue;
+      vistos[claveWeb_(n)] = true;
+      res[s].push(n);
+    }
+  });
+  Object.keys(res).forEach(s => res[s].sort((a, b) => a.localeCompare(b, 'es')));
+  return res;
 }
 
 // ─────────────────────────────── UTILIDADES ───────────────────────────────

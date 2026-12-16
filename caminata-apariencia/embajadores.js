@@ -1,5 +1,6 @@
-// Embajadores por sucursal (los mismos de la pregunta "Selecciona tu nombre" del Google Form).
-// Para agregar o quitar a alguien, edita esta lista.
+// RESPALDO. La lista que vale es la pestaña "Embajadores" de la hoja "Caminatas Apariencia 2027":
+// el formulario la lee cada vez que se abre. Esta copia solo se usa si esa lectura falla.
+// (Es la lista de la pregunta "Selecciona tu nombre" del Google Form.)
 window.EMBAJADORES = {
   "Naciones Unidas": [
     "ALEJANDRA MENDOZA",
