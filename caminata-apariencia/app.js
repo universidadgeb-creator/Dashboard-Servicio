@@ -109,6 +109,7 @@
   const OTRO_TEXTO = '__otro__';
 
   let base = null;          // catálogo de la Base de Empoderamientos
+  let fotoArchivo = null;   // foto de reposición (no se guarda en el borrador: si recarga, hay que volver a elegirla)
   let estado = nuevoEstado();
 
   function nuevoEstado(embajador) {
@@ -157,7 +158,13 @@
   async function pedir(url, opciones) {
     const resp = await fetch(url, Object.assign({ redirect: 'follow' }, opciones || {}));
     if (!resp.ok) throw new Error('El servidor respondió ' + resp.status + '.');
-    return resp.json();
+    const texto = await resp.text();
+    try { return JSON.parse(texto); }
+    catch (e) {
+      const m = /(?:Script function not found|No se encontr[oó] la funci[oó]n de la secuencia de comandos):\s*(\w+)/.exec(texto);
+      throw new Error(m ? 'La aplicación de Apps Script todavía no tiene la función ' + m[1] + ' (falta publicar la nueva versión).'
+                        : 'El servidor no respondió como se esperaba.');
+    }
   }
 
   // Áreas y personas de una sucursal de Vivo 47 en la Base de Empoderamientos
@@ -382,8 +389,14 @@
       cant.addEventListener('input', () => { estado.cantidad = cant.value; guardarBorrador(); });
       form.appendChild(campo('Cantidad solicitada', 'campo-cantidad', cant, 'cantidad'));
       const foto = h('input', { type: 'file', id: 'campo-foto', accept: 'image/*', capture: 'environment' });
-      const nombreFoto = h('p', { class: 'ayuda' }, estado.foto ? 'Foto elegida: ' + estado.foto : 'Opcional. En el demo la foto no se sube.');
-      foto.addEventListener('change', () => { estado.foto = foto.files[0] ? foto.files[0].name : ''; nombreFoto.textContent = 'Foto elegida: ' + estado.foto; guardarBorrador(); });
+      const nombreFoto = h('p', { class: 'ayuda' }, fotoArchivo ? 'Foto elegida: ' + fotoArchivo.name
+        : 'Opcional.' + (DEMO ? ' En el demo la foto no se sube.' : ' Se guarda en Drive junto con la caminata.'));
+      foto.addEventListener('change', () => {
+        fotoArchivo = foto.files[0] || null;
+        estado.foto = fotoArchivo ? fotoArchivo.name : '';
+        nombreFoto.textContent = fotoArchivo ? 'Foto elegida: ' + fotoArchivo.name : 'Opcional.';
+        guardarBorrador();
+      });
       const c = campo('Agregar fotografía', 'campo-foto', foto, 'foto');
       c.querySelector('.obligatorio').remove();
       c.appendChild(nombreFoto);
@@ -443,39 +456,41 @@
     if (!estado.id) { estado.id = nuevoId(); guardarBorrador(); }
     const p = puntaje();
     const peinadoRecogido = ROLES_PEINADO_RECOGIDO.includes(estado.rol);
-    // Mismas columnas que la hoja "Respuestas de formulario 1"
+    const cr = estado.criterios;
+    // Lo que se escribe en "Respuestas de formulario 1" (mismos textos que el Google Form).
+    // Puntuación: igual que el dashboard, "No Aplica" en accesorios cuenta como cumplido.
     const registro = {
+      accion: 'guardarCaminata',
       id: estado.id,
-      'Puntuación': p.cumplidos,
-      'Selecciona Sucursal': estado.embajador.sucursal,
-      'Embajador': estado.embajador.nombre,
-      'Nombre del Evaluado': estado.colaborador.nombre,
-      'Departamento (base)': estado.colaborador.area,
-      'En Base de Empoderamientos': estado.colaborador.enBase ? 'Sí' : 'No',
-      'Selecciona el turno': estado.turno,
-      'Turno tomado de la base': estado.turnoBase ? 'Sí' : 'No',
-      'Rol': estado.rol,
-      'Rol (base)': estado.rolBase,
-      'Higiene de manos': estado.criterios.higiene,
-      'Peinado': peinadoRecogido ? '' : estado.criterios.peinado,
-      'Peinado (recogido)': peinadoRecogido ? estado.criterios.peinado : '',
-      'Accesorios': estado.criterios.accesorios,
-      'Limpieza y estado del uniforme': estado.criterios.limpiezaUniforme,
-      'Uniforme': estado.criterios.uniforme,
-      'Calzado': estado.criterios.calzado,
-      'Gafete': estado.criterios.gafete,
-      'Motivo de inasistencia del gafete': estado.motivoGafete === OTRO_TEXTO ? estado.motivoGafeteOtro.trim() : estado.motivoGafete,
-      'Tipo de reporte': estado.reportes.join(', '),
-      'Explica incidencia, motivo': estado.explica.trim(),
-      'Ya lo había reportado antes': estado.yaReportado,
-      'Tipo Solicitada': estado.prenda,
-      'Cantidad solicitada': estado.cantidad,
-      'Fotografía': estado.foto,
+      puntuacion: p.cumplidos + (cr.accesorios === 'No Aplica' ? 1 : 0),
+      sucursal: estado.embajador.sucursal,
+      embajador: estado.embajador.nombre,
+      evaluado: estado.colaborador.nombre,
+      turno: estado.turno,
+      rol: estado.rol,
+      higiene: cr.higiene,
+      peinado: peinadoRecogido ? '' : cr.peinado,
+      peinadoRecogido: peinadoRecogido ? cr.peinado : '',
+      accesorios: cr.accesorios,
+      limpiezaUniforme: cr.limpiezaUniforme,
+      uniforme: cr.uniforme,
+      calzado: cr.calzado,
+      gafete: cr.gafete,
+      motivoGafete: cr.gafete === SIN_GAFETE ? (estado.motivoGafete === OTRO_TEXTO ? estado.motivoGafeteOtro.trim() : estado.motivoGafete) : '',
+      tipoReporte: estado.reportes.join(', '),
+      explica: estado.reportes.some(x => x !== 'Ninguno') ? estado.explica.trim() : '',
+      yaReportado: estado.reportes.some(x => x !== 'Ninguno') ? estado.yaReportado : '',
+      prenda: estado.reportes.includes('Reposición uniforme') ? estado.prenda : '',
+      cantidad: estado.reportes.includes('Reposición uniforme') ? estado.cantidad : '',
     };
+    if (fotoArchivo && estado.reportes.includes('Reposición uniforme')) {
+      try { registro.foto = { nombre: fotoArchivo.name, datos: await fotoReducida(fotoArchivo) }; }
+      catch (e) { console.warn('No se pudo preparar la foto:', e); }
+    }
     try {
       if (DEMO) {
         await new Promise(r => setTimeout(r, 700));
-        console.info('[Demo] Caminata que se enviaría:', registro);
+        console.info('[Demo] Caminata que se enviaría:', Object.assign({}, registro, { foto: registro.foto ? '(foto)' : '' }));
       } else {
         const r = await pedir(URL_GUARDAR, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(registro) });
         if (!r || !r.ok) throw new Error((r && r.error) || 'No se pudo guardar.');
@@ -489,13 +504,16 @@
         h('p', { class: 'gracias__puntaje' }, 'Cumple ' + p.cumplidos + ' de ' + p.evaluados + ' criterios'),
         p.fallas.length ? h('p', { class: 'gracias__fallas' }, 'Por mejorar: ' + p.fallas.join(', ')) : h('p', { class: 'gracias__ok' }, 'Imagen impecable ✨'));
       estado = nuevoEstado(estado.embajador);
+      fotoArchivo = null;
       guardarBorrador();
       mostrar('gracias');
       $('gracias').focus();
     } catch (err) {
       boton.disabled = false;
       boton.textContent = 'Enviar caminata';
-      ponerError($('paso'), 'No se pudo enviar: ' + (err.message || err) + ' Lo que llevas sigue guardado; inténtalo de nuevo.');
+      const motivo = /failed to fetch|networkerror|load failed/i.test(String(err.message || err))
+        ? 'no hubo conexión con el servidor (revisa tu internet).' : (err.message || err);
+      ponerError($('paso'), 'No se pudo enviar: ' + motivo + ' Lo que llevas sigue guardado; inténtalo de nuevo.');
     }
   }
 
@@ -638,6 +656,23 @@
   function quitarError(form) {
     form.querySelectorAll('.error-campo').forEach(e => e.remove());
     form.querySelectorAll('.con-error').forEach(e => e.classList.remove('con-error'));
+  }
+  // Foto más ligera para mandarla: máximo 1600 px de lado, JPEG.
+  function fotoReducida(archivo) {
+    return new Promise((ok, falla) => {
+      const img = new Image();
+      const url = URL.createObjectURL(archivo);
+      img.onload = () => {
+        const escala = Math.min(1, 1600 / Math.max(img.width, img.height));
+        const c = document.createElement('canvas');
+        c.width = Math.round(img.width * escala); c.height = Math.round(img.height * escala);
+        c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+        URL.revokeObjectURL(url);
+        ok(c.toDataURL('image/jpeg', 0.82));
+      };
+      img.onerror = () => { URL.revokeObjectURL(url); falla(new Error('No se pudo leer la foto.')); };
+      img.src = url;
+    });
   }
   function primerNombre(n) { const x = String(n || '').split(' ')[0].toLowerCase(); return x.charAt(0).toUpperCase() + x.slice(1); }
   function nuevoId() {

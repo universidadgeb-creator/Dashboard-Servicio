@@ -323,8 +323,8 @@
 
     .filters-grid {
       display: grid;
-      /* [FIX] Filtros de arriba pasó de 5 a 4 campos (se quitó Criterio). */
-      grid-template-columns: repeat(4, minmax(0, 1fr));
+      /* [2026-12-16] 5 campos: Año, Mes, Club, Rol, Turno. */
+      grid-template-columns: 0.6fr repeat(4, minmax(0, 1fr));
       gap: 14px;
       align-items: end;
     }
@@ -927,6 +927,9 @@
         <h2 class="section-title">Filtros</h2>
       </div></div>
       <div class="filters-grid">
+        <!-- [NUEVO 2026-12-16] 2026 vive en la hoja OFICIAL; 2027 en adelante, en su propio
+             archivo (ver Caminata_web.gs). Todo el dashboard muestra el año elegido. -->
+        <div class="field"><label for="filterYear">Año</label><select id="filterYear"></select></div>
         <div class="field">
           <label for="filterMonthToggle">Mes</label>
           <div class="msel" id="filterMonthMsel">
@@ -1200,7 +1203,16 @@
   // forma que gviz (cols/rows), para no tener que tocar parseGvizTable().
   const FORM_RESPONSES_ACTION = "formResponses";
 
-  const MONTHS  = ["Abril","Mayo","Junio","Julio","Agosto","Septiembre","Octubre","Noviembre","Diciembre"];
+  // [NUEVO 2026-12-16] Años. ANIO_BASE es el de la hoja OFICIAL (formResponses y las pestañas
+  // "Caminatas realizadas" / "Plantilla y Meta"); los demás, del Apps Script de su propio archivo (ARCHIVOS_ANIO).
+  const ANIO_BASE = 2026;
+  const ANIO_ACTUAL = new Date().getFullYear();
+  // Meses que se muestran: 2026 arrancó en abril; los demás años van de enero a diciembre.
+  function mesesDelAnio_(anio) {
+    const todos = ["Enero","Febrero","Marzo","Abril","Mayo","Junio","Julio","Agosto","Septiembre","Octubre","Noviembre","Diciembre"];
+    return anio === ANIO_BASE ? todos.slice(3) : todos;
+  }
+  let MONTHS = mesesDelAnio_(ANIO_BASE);
   const CLUBS   = ["Naciones Unidas","Gourmetería","Valle Real","Center"];
   const CRITERIA = [
     { key:"H",  name:"Higiene de manos",             description:"Manos limpias, uñas cuidadas y apariencia alineada al estándar." },
@@ -1245,8 +1257,14 @@
   }
 
   // ─── ESTADO ──────────────────────────────────────────────────────────────────
-  let respuestas    = [];
-  let incidencias   = []; // [NUEVO 2026-10-16] filas de la tabla de incidencias CH (ver parseGvizTable)
+  let respuestas    = []; // del año elegido (ver aplicarAnio_)
+  let incidencias   = []; // [NUEVO 2026-10-16] filas de la tabla de incidencias CH (ver parseGvizTable), del año elegido
+  // [NUEVO 2026-12-16] Todas las filas de todos los años; respuestas/incidencias son el filtro del año.
+  let respuestasTodas = [];
+  let incidenciasTodas = [];
+  let anioSel = null;
+  let aniosConArchivo = [ANIO_BASE];
+  const datosAnio = {}; // { 2026: { caminatasClub, metasRol, motivos }, 2027: { metasRol }, ... }
   const MESES_ES_ = ["Enero","Febrero","Marzo","Abril","Mayo","Junio","Julio","Agosto","Septiembre","Octubre","Noviembre","Diciembre"];
   let comentStates  = {};  // { [commentId]: { resolved, resolvedDate, tipo } }
   let hiddenComments = {}; // [NUEVO] (3) { [commentId]: true } — "Ocultar de la vista"
@@ -1413,6 +1431,11 @@
   function bindEvents() {
     ["filterMonth","filterClub","filterRole","filterShift"]
       .forEach(id => document.getElementById(id).addEventListener("change", renderAll));
+    document.getElementById("filterYear").addEventListener("change", () => {
+      aplicarAnio_();
+      renderAll();
+      renderAvance();
+    });
     ["commentClub","commentMonth","commentRole","commentShift","commentArea","commentTipo"]
       .forEach(id => document.getElementById(id).addEventListener("change", renderComments));
     document.getElementById("avanceMonth").addEventListener("change", renderAvance);
@@ -1445,6 +1468,7 @@
   }
 
   function setupEmptyDashboard() {
+    fillSelect("filterYear", [String(ANIO_ACTUAL)], String(ANIO_ACTUAL));
     fillMultiSelect("filterMonth", MONTHS); // ahora permite elegir varios meses
     fillMultiSelect("filterClub", CLUBS); // [FIX] ahora permite elegir varias sucursales
     fillMultiSelect("filterRole", []);
@@ -1478,17 +1502,34 @@
       }
       const table = result.table;
       if (!table.rows) throw new Error("Sin datos");
-      respuestas = parseGvizTable(table);
+      const filasBase = parseGvizTable(table, ANIO_BASE);
+      respuestasTodas = filasBase;
+      incidenciasTodas = incidencias.slice();
+      // [NUEVO 2026-12-16] Años en archivo aparte (2027 en adelante).
+      const extra = await cargarAniosExtra_();
+      extra.forEach(a => {
+        const anio = Number(a.anio);
+        if (!anio) return;
+        if (a.error) { console.warn(`[años] No se pudo leer el archivo de ${anio}: ${a.error}`); return; }
+        if (!aniosConArchivo.includes(anio)) aniosConArchivo.push(anio);
+        datosAnio[anio] = Object.assign(datosAnio[anio] || {}, { metasRol: a.metasRol || null });
+        if (a.table && a.table.cols && a.table.cols.length && a.table.rows && a.table.rows.length) {
+          respuestasTodas = respuestasTodas.concat(parseGvizTable(a.table, anio));
+          incidenciasTodas = incidenciasTodas.concat(incidencias);
+        }
+      });
+      llenarAnios_();
+      aplicarAnio_();
       if (pendingResoluciones) mergeResolucionesPersistidas_(pendingResoluciones);
       populateFilters();
       renderAll();
       renderAvance();
-      if (respuestas.length === 0 && table.rows.length > 0) {
+      if (filasBase.length === 0 && table.rows.length > 0) {
         // [NUEVO] Conexión OK pero el parseo descartó todo: probablemente
         // cambiaron los encabezados del Form. Ver detalle en consola.
         showToast(`Se conectó al Sheet (${table.rows.length} filas) pero 0 pasaron el filtro. Revisa la consola (F12) para ver el detalle de columnas.`);
       } else {
-        showToast(respuestas.length + " registros cargados.");
+        showToast(respuestas.length + " registros de " + anioSel + " cargados.");
       }
     } catch (err) {
       console.error("[formResponses] Error procesando datos:", err);
@@ -1593,15 +1634,19 @@
     const motivos      = await callAppsScript("motivosGafete");               // (4)
     const resoluciones = await callAppsScript("resoluciones");                // (3)
 
+    // [MODIFICADO 2026-12-16] Estos datos son de la hoja OFICIAL (año base); se guardan por año y
+    // aplicarAnio_() decide cuáles se usan según el año elegido.
+    const base = datosAnio[ANIO_BASE] = datosAnio[ANIO_BASE] || {};
     if (cumplimiento && cumplimiento.cumplimientoMensualSucursal) {
-      caminatasClubData = cumplimiento.cumplimientoMensualSucursal;
+      base.caminatasClub = cumplimiento.cumplimientoMensualSucursal;
     }
     if (metasRol && metasRol.metasRol) {
-      metasRolData = metasRol.metasRol;
+      base.metasRol = metasRol.metasRol;
     }
     if (motivos && motivos.motivosGafete) {
-      motivosGafeteData = motivos.motivosGafete;
+      base.motivos = motivos.motivosGafete;
     }
+    aplicarAnio_();
     if (resoluciones && resoluciones.resoluciones) {
       pendingResoluciones = resoluciones.resoluciones;
       mergeResolucionesPersistidas_(pendingResoluciones);
@@ -1629,7 +1674,7 @@
   // dashboard reclasifique automáticamente lo ya resuelto sin depender solo
   // de localStorage.
   function mergeResolucionesPersistidas_(resolucionesBackend) {
-    if (!respuestas.length && !incidencias.length) return;
+    if (!respuestasTodas.length && !incidenciasTodas.length) return;
     // [FIX] Antes, si resolucionesBackend venía vacío (0 filas resueltas de
     // verdad en el Excel), la función se salía sin hacer nada — dejando
     // "pegados" para siempre en localStorage estados de "resuelto" viejos
@@ -1657,7 +1702,7 @@
     const usados = new Set();
     const encontrado = {};
     const soloVacio = {};
-    [...respuestas, ...incidencias].forEach(r => {
+    [...respuestasTodas, ...incidenciasTodas].forEach(r => {
       const res = byRowIndex[r.trackKey] || byRowIndex[r.trackKeyV1];
       if (!res) return;
       usados.add(res);
@@ -1666,11 +1711,11 @@
     });
     Object.assign(encontrado, recuperarPorContenido_(
       (resolucionesBackend || []).filter(res => !usados.has(res) && !vacio(res)),
-      incidencias.filter(r => !encontrado[r.commentId])
+      incidenciasTodas.filter(r => !encontrado[r.commentId])
     ));
     Object.keys(soloVacio).forEach(id => { if (!encontrado[id]) encontrado[id] = soloVacio[id]; });
 
-    [...respuestas, ...incidencias].forEach(r => {
+    [...respuestasTodas, ...incidenciasTodas].forEach(r => {
       const res = encontrado[r.commentId];
       comentStates[r.commentId] = {
         resolved: !!(res && res.fecha),
@@ -1805,7 +1850,13 @@
       // de Estiramiento se ignoraba por completo. findAll() aquí toma las dos:
       // la primera en aparecer en el Form es la general, la segunda (si
       // existe) es la específica de Estiramiento.
-      peinadoCols: findAll(eq("PEINADO"), 10, "Peinado"),
+      peinadoCols: (() => {
+        // [NUEVO 2026-12-16] En los archivos por año (2027+) la de Estiramiento tiene su propio
+        // encabezado "Peinado recogido (Estiramiento)"; se pone como segunda candidata.
+        const generales = findAll(eq("PEINADO"), 10, "Peinado");
+        const recogido = cols.findIndex(has("PEINADO RECOGIDO"));
+        return recogido >= 0 ? [generales[0], recogido] : generales;
+      })(),
       A:         find(eq("ACCESORIOS"), 11, "Accesorios"),
       LU:        find(has("LIMPIEZA Y ESTADO DEL UNIFORME"), 12, "Limpieza y estado del uniforme"),
       U:         find(eq("UNIFORME"), 13, "Uniforme"),
@@ -1857,7 +1908,16 @@
     return { firma, hash: h };
   }
 
-  function parseGvizTable(table) {
+  // [NUEVO 2026-12-16] Año de una fila: el de su marca temporal; si no tiene, el del archivo.
+  function anioDeMarca_(cell, anioArchivo) {
+    const v = cell && cell.v;
+    let m = typeof v === "string" && /^Date\((\d{4}),/.exec(v);
+    if (m) return Number(m[1]);
+    m = /\b(\d{4})\b/.exec(String((cell && cell.f) || (typeof v === "string" ? v : "")));
+    return m ? Number(m[1]) : anioArchivo;
+  }
+
+  function parseGvizTable(table, anioArchivo = ANIO_BASE) {
     const rows = [];
     const firmasVistas = {}; // firma -> veces vista (filas idénticas)
     const llavesUsadas = {};
@@ -1898,6 +1958,9 @@
 
       const clubRaw    = get(idx.club);
       const club       = normalizeClub(clubRaw);
+      // Hoja OFICIAL: el año sale de la marca temporal (por si el Google Form recibe algo en 2027).
+      // Archivos por año: todo es de ese año.
+      const anio       = anioArchivo === ANIO_BASE ? anioDeMarca_(row.c && row.c[idx.timestamp], anioArchivo) : anioArchivo;
 
       const { firma, hash } = trackKeyBase_([
         row.c && row.c[idx.timestamp] && row.c[idx.timestamp].v,
@@ -1941,7 +2004,7 @@
           const fechaI = parseFechaSheet_(getDate(idx.timestamp));
           incidencias.push({
             commentId: "k" + trackKey, gvizRowIndex: gvizIndex, trackKey, trackKeyV1,
-            club, mes: normalizeMonth(get(idx.mes)) || (fechaI instanceof Date ? MESES_ES_[fechaI.getMonth()] : ""),
+            club, anio, mes: normalizeMonth(get(idx.mes)) || (fechaI instanceof Date ? MESES_ES_[fechaI.getMonth()] : ""),
             embajador: cleanText(getFirst(idx.embajadorCols)),
             colaborador: cleanText(getFirst(idx.colaboradorCols)),
             rol: rolI, area: cleanText(get(idx.area)) || (rolI ? getArea(rolI) : ""),
@@ -2025,7 +2088,7 @@
       // [FIX 2026-10-28] Ya no se usa la posición de la fila: ver trackKeyBase_.
       const commentId = "k" + trackKey;
 
-      rows.push({ club, mes, embajador, colaborador, rol, turno,
+      rows.push({ club, anio, mes, embajador, colaborador, rol, turno,
                   criterios, comentarios,
                   gafeteTxt: get(idx.G), motivoGafeteTxt: cleanText(get(idx.motivoGafete)), tipoReporteSheet: tipoReporte, fecha, commentId, gvizRowIndex: gvizIndex, trackKey, trackKeyV1 });
     }
@@ -2073,6 +2136,86 @@
   function scoreG(t)  {
     const u = t.toUpperCase();
     return (u.includes("LADO DERECHO") && u.includes("COMPLETAMENTE VISIBLE")) ? 1 : 0;
+  }
+
+  // ─── AÑO ─────────────────────────────────────────────────────────────────────
+  // [NUEVO 2026-12-16] Años que viven en su propio archivo (2027+). Cada uno tiene su Apps Script
+  // (Caminata_web.gs, pegado en esa hoja) publicado como aplicación web: pon aquí su URL /exec.
+  // Con la URL vacía ese año no se lee y el dashboard sigue solo con 2026.
+  const ARCHIVOS_ANIO = [
+    { anio: 2027, url: "https://script.google.com/macros/s/AKfycbxqzpKcDMw2AR0mByorrm76bPsf-vOMSaFN2_FUD5LHlYtLS2D81yOFbvAJdCsmNmMcLw/exec" },
+  ];
+  async function cargarAniosExtra_() {
+    const res = [];
+    for (const a of ARCHIVOS_ANIO) {   // uno por uno, igual que el resto de llamadas
+      if (!a.url) continue;
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), JSONP_TIMEOUT);
+      try {
+        const r = await fetch(`${a.url}?accion=leer&t=${Date.now()}`, { signal: controller.signal, cache: "no-store" });
+        const j = JSON.parse(await r.text());
+        if (j && j.ok) res.push({ anio: a.anio, table: j.table, metasRol: j.metasRol });
+        else res.push({ anio: a.anio, error: (j && j.error) || "respuesta inesperada" });
+      } catch (err) {
+        console.warn(`[años] No se pudo leer ${a.anio}:`, err);
+        res.push({ anio: a.anio, error: String(err && err.message || err) });
+        showToast(`No se pudieron cargar las caminatas de ${a.anio}.`);
+      } finally {
+        clearTimeout(timeoutId);
+      }
+    }
+    return res;
+  }
+
+  function llenarAnios_() {
+    const anios = [...new Set([ANIO_BASE, ...aniosConArchivo,
+      ...respuestasTodas.map(r => r.anio), ...incidenciasTodas.map(r => r.anio)]
+      .map(Number).filter(Boolean))].sort((a, b) => b - a);
+    const sel = document.getElementById("filterYear");
+    const prev = Number(sel.value);
+    const elegido = anioSel && anios.includes(prev) ? prev : (anios.includes(ANIO_ACTUAL) ? ANIO_ACTUAL : anios[0]);
+    fillSelect("filterYear", anios.map(String), String(elegido));
+  }
+
+  // Deja respuestas, incidencias, meses, metas y caminatas del año elegido en las variables que usa
+  // todo el dashboard.
+  function aplicarAnio_() {
+    const anio = Number(document.getElementById("filterYear").value) || ANIO_BASE;
+    const cambio = anio !== anioSel;
+    anioSel = anio;
+    MONTHS = mesesDelAnio_(anio);
+    respuestas = respuestasTodas.filter(r => r.anio === anio);
+    incidencias = incidenciasTodas.filter(r => r.anio === anio);
+    const d = datosAnio[anio] || {};
+    const conMetas = d.metasRol && Object.keys(d.metasRol).some(c => Object.keys(d.metasRol[c] || {}).length);
+    metasRolData = conMetas ? d.metasRol : null;
+    motivosGafeteData = d.motivos || [];
+    caminatasClubData = anio === ANIO_BASE ? (d.caminatasClub || []) : caminatasCalculadas_(anio);
+    if (cambio) {
+      populateFilters();
+      const sel = document.getElementById("avanceMonth");
+      sel.value = anio === ANIO_ACTUAL ? getCurrentMonthName() : "Todos";
+    }
+  }
+
+  // Para años fuera de la hoja OFICIAL: Real = caminatas registradas del club en el mes;
+  // Meta = suma de las metas por rol de "Plantilla y Meta" de ese año. Solo hasta el mes en curso.
+  function caminatasCalculadas_(anio) {
+    const hoy = new Date();
+    const hasta = anio < hoy.getFullYear() ? 12 : (anio === hoy.getFullYear() ? hoy.getMonth() + 1 : 0);
+    const out = [];
+    CLUBS.forEach(club => {
+      const metas = getMetaRolPara(club);
+      const metaMes = Object.keys(metas).reduce((s, rol) => s + (Number(metas[rol]) || 0), 0);
+      MONTHS.forEach(mes => {
+        if (MESES_ES_.indexOf(mes) + 1 > hasta) return;
+        const real = respuestas.filter(r => r.club === club && r.mes === mes).length;
+        const porcentaje = metaMes > 0 ? Math.round((real / metaMes) * 100) : 0;
+        out.push({ club, mes, meta: metaMes, real, porcentaje,
+                   estado: metaMes > 0 ? getState(porcentaje, 1) : "Sin datos" });
+      });
+    });
+    return out;
   }
 
   // ─── FILTROS ─────────────────────────────────────────────────────────────────
@@ -3502,7 +3645,8 @@
   }
   function normalizeMonth(v) {
     const t = String(v||"").trim().toUpperCase().normalize("NFD").replace(/[\u0300-\u036f]/g,"");
-    const m = {"4":"Abril","04":"Abril","ABRIL":"Abril","5":"Mayo","05":"Mayo","MAYO":"Mayo",
+    const m = {"1":"Enero","01":"Enero","ENERO":"Enero","2":"Febrero","02":"Febrero","FEBRERO":"Febrero",
+      "3":"Marzo","03":"Marzo","MARZO":"Marzo","4":"Abril","04":"Abril","ABRIL":"Abril","5":"Mayo","05":"Mayo","MAYO":"Mayo",
       "6":"Junio","06":"Junio","JUNIO":"Junio","7":"Julio","07":"Julio","JULIO":"Julio",
       "8":"Agosto","08":"Agosto","AGOSTO":"Agosto","9":"Septiembre","09":"Septiembre",
       "SEPTIEMBRE":"Septiembre","10":"Octubre","OCTUBRE":"Octubre","11":"Noviembre",
